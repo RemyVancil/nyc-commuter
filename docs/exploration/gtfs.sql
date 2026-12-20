@@ -1,10 +1,12 @@
+-- Design decisions based on these findings are in ../design.md (see "Key decisions").
+
 ---------------------------------------------------
 -- QUESTION: How many parent stations are there? --
 ---------------------------------------------------
 -- 496 parent stations.
 -- 992 platforms.
 -- The platform count being double that of the parent stations makes sense, since this indicates direction of travel.
--- Platform IDs are per direction, not per line (e.g. 120N serves the 1, 2, and 3 at 96 St), so this probably rules out platform nodes for my graph
+-- Platform IDs are per direction, not per line (e.g. 120N serves the 1, 2, and 3 at 96 St), so a platform alone is not enough for a graph node: it also needs the route.
 SELECT location_type, COUNT(*) AS n
 FROM stops
 GROUP BY location_type
@@ -25,11 +27,11 @@ SELECT * FROM read_csv(getvariable('gtfs') || 'calendar_dates.txt');
 ----------------------------------------------------------------------------
 -- 925 station route pairs.
 -- 496 stations served.
--- So ~1421 nodes total, plus neighborhood nodes and the office.
+-- Splitting by direction increases this to 1671 (see the next query).
 -- Note that 6X, 7X, and FX (express variants) and Staten Island railway appear as separate entries.
--- Normal routes and their express variants should share station/platform nodes, while keeping separate route-specific transit nodes (or edges).
--- The tradeoff is that separate nodes will overestimate the wait where both stop and you can take either
--- Merged nodes risk combining the express's frequency with stops the express skips
+-- Normal routes and their express variants get separate route nodes (see Key decisions in design.md).
+-- The tradeoff is that separate nodes will overestimate the wait where both stop and you can take either.
+-- Merged nodes risk combining the express's frequency with stops the express skips.
 SELECT COUNT(*) AS station_route_pairs,
        COUNT(DISTINCT parent_station) AS stations_served
 FROM (
@@ -37,6 +39,19 @@ FROM (
   FROM stop_times st
   JOIN trips t ON t.trip_id = st.trip_id      -- which route and service day is this trip?
   JOIN stops s ON s.stop_id = st.stop_id      -- platform -> its parent station
+  WHERE t.service_id = 'Weekday'
+    AND secs(st.departure_time) BETWEEN 7 * 3600 AND 10 * 3600
+);
+
+-- Replacing the parent stations with platform IDs, we get 1671 (platform, route) pairs (a little under twice the station route pairs) and 989 platforms served.
+-- Without the Staten Island Railway: 1629 pairs across 475 stations.
+SELECT COUNT(*) AS stop_route_pairs,
+       COUNT(DISTINCT stop_id) AS stops_served
+FROM (
+  SELECT DISTINCT s.stop_id, t.route_id
+  FROM stop_times st
+  JOIN trips t ON t.trip_id = st.trip_id
+  JOIN stops s ON s.stop_id = st.stop_id
   WHERE t.service_id = 'Weekday'
     AND secs(st.departure_time) BETWEEN 7 * 3600 AND 10 * 3600
 );
@@ -66,7 +81,7 @@ FROM (
 -- QUESTION: How much does an express 96 St -> Times Square on the 2 vary? --
 -----------------------------------------------------------------------------
 -- Across 30 trips, min of 7 minutes, med of 7.5, avg of 7.35, and max of 8.
--- Looks like the 2 has more merging junctions and "dwell time" at major hubs, while the 1 operates on its own local track.
+-- Within 7–10am, the run time stays at 7–8 minutes, so one median across the window is fine.
 SELECT COUNT(*) AS trips, MIN(mins), MEDIAN(mins), AVG(mins), MAX(mins)
 FROM (
   SELECT (secs(b.arrival_time) - secs(a.departure_time)) / 60.0 AS mins
@@ -183,19 +198,13 @@ SELECT COUNT(*) AS pairs,
 FROM s;
 
 -- Given that the worst case is the J line at J14S, let's look at every train at that platform between 6 and 11am + its route
--- Interestingly, the J serves this station through 7:15, then the Z takes over from 7:27 to 8:18, then the J is back
+-- Interestingly, the J serves this station through 7:15, then the Z takes over from 7:27 to 8:18, then the J is back.
+-- The J still runs in between, it just skips this stop.
 SELECT st.departure_time, t.route_id
 FROM stop_times st JOIN trips t ON t.trip_id = st.trip_id
 WHERE st.stop_id = 'J14S' AND t.service_id = 'Weekday'
   AND secs(st.departure_time) BETWEEN 6 * 3600 AND 11 * 3600
 ORDER BY 1;
-
----------------------------------
--- How to handle common lines? --
----------------------------------
--- Estimate waiting per (platform, direction) across all routes?
--- Merge J and Z?
--- Accept the error and note it as a limitation?
 
 -------------------------------
 -- What is in transfers.txt? --
@@ -203,7 +212,7 @@ ORDER BY 1;
 -- Within one station vs. between connected stations
 -- Same station: 463
 -- Not same station: 150
--- Transfer IDs are parent stations (confirmed below), so transfer edges belong between parent-station nodes
+-- Transfer IDs are parent stations (confirmed below), so each row expands into edges between the route nodes at those stations
 SELECT from_stop_id = to_stop_id AS same_station, COUNT(*) AS n
 FROM transfers GROUP BY ALL;
 
@@ -237,17 +246,19 @@ WHERE x.from_stop_id <> x.to_stop_id
 -- 240 secs : 2
 -- 300 secs : 40
 -- 420 secs : 4
--- Big takeaway: need to read the transfer time for each station from this file instead of assuming 180 seconds flat.
+-- Big takeaway: need to read the transfer time for each station from this file instead of assuming 180 seconds flat (though that can still be used as a default case).
 SELECT min_transfer_time::INT AS secs, COUNT(*) AS n
 FROM transfers GROUP BY ALL ORDER BY secs;
 
 -----------------------------
 -- Staten Island edge case --
 -----------------------------
--- A separate rail network on the graph, and with the ferry being out of scope, it is unreachable from a Manhattan office
--- Should I show it as "not reachable by subway"?
--- Should I manually add a ferry edge to the graph as an exception?
--- Should I just ignore it?
+-- A separate rail network on the graph, and with the ferry being out of scope, it is unreachable from a Manhattan office.
+SELECT DISTINCT x.* FROM transfers x
+JOIN stops p ON p.parent_station = x.from_stop_id
+JOIN stop_times st ON st.stop_id = p.stop_id
+JOIN trips t ON t.trip_id = st.trip_id
+WHERE t.route_id = 'SI' AND x.from_stop_id <> x.to_stop_id;   -- 0 rows = isolated network
 
 -------------------------------------------------
 -- What kinds of neighborhood areas are there? --
@@ -262,3 +273,6 @@ SELECT ntatype, COUNT(*) AS n, any_value(ntaname) AS example
 FROM neighborhoods
 GROUP BY ntatype
 ORDER BY ntatype;
+
+SELECT ntaname FROM neighborhoods
+WHERE ntatype = '6';
