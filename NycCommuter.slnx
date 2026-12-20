@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NycCommuter.Api/NycCommuter.Api.csproj" />
+    <Project Path="src/NycCommuter.Core/NycCommuter.Core.csproj" />
+    <Project Path="src/NycCommuter.Ingest/NycCommuter.Ingest.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NycCommuter.Core.Tests/NycCommuter.Core.Tests.csproj" />
+    <Project Path="tests/NycCommuter.Ingest.Tests/NycCommuter.Ingest.Tests.csproj" />
+  </Folder>
+</Solution>
